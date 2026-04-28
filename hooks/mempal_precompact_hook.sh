@@ -85,7 +85,8 @@ INPUT=$(cat)
 # read sanitized values from one-per-line stdout into shell variables —
 # avoids ``eval`` on generated code (#1231 review). Same contract as
 # mempal_save_hook.sh.
-mapfile -t _mempal_parsed < <(echo "$INPUT" | "$MEMPAL_PYTHON_BIN" -c "
+_mempal_parsed=()
+while IFS= read -r _line; do _mempal_parsed+=("$_line"); done < <(echo "$INPUT" | "$MEMPAL_PYTHON_BIN" -c "
 import sys, json, re
 data = json.load(sys.stdin)
 sid = data.get('session_id', 'unknown')
