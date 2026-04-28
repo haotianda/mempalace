@@ -1,4 +1,20 @@
 #!/bin/bash
+
+# === MemPalace Gemini env (added by user patch — DO NOT remove on rebase) ===
+if [ -f "$HOME/.mempalace/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$HOME/.mempalace/.env"
+  set +a
+fi
+: "${MEMPALACE_GEMINI_MODEL:=gemini-embedding-2}"
+: "${MEMPALACE_GEMINI_DIM:=3072}"
+: "${MEMPALACE_PALACE_PATH:=$HOME/.mempalace/palace}"
+export MEMPALACE_GEMINI_MODEL MEMPALACE_GEMINI_DIM MEMPALACE_PALACE_PATH
+export PATH="$HOME/code/mempalace/.venv/bin:$PATH"
+export MEMPAL_PYTHON="$HOME/code/mempalace/.venv/bin/python"
+# === end env block ===
+
 # MEMPALACE PRE-COMPACT HOOK — Emergency save before compaction
 #
 # Claude Code "PreCompact" hook. Fires RIGHT BEFORE the conversation

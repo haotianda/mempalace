@@ -1,4 +1,24 @@
 #!/bin/bash
+
+# === MemPalace Gemini env (added by user patch — DO NOT remove on rebase) ===
+# Load secrets from ~/.mempalace/.env (gitignored). Format: KEY=value per line.
+# Required: GEMINI_API_KEY. Optional: MEMPALACE_GEMINI_MODEL, MEMPALACE_GEMINI_DIM.
+if [ -f "$HOME/.mempalace/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$HOME/.mempalace/.env"
+  set +a
+fi
+# Defaults if not in .env
+: "${MEMPALACE_GEMINI_MODEL:=gemini-embedding-2}"
+: "${MEMPALACE_GEMINI_DIM:=3072}"
+: "${MEMPALACE_PALACE_PATH:=$HOME/.mempalace/palace}"
+export MEMPALACE_GEMINI_MODEL MEMPALACE_GEMINI_DIM MEMPALACE_PALACE_PATH
+# venv bin first → ensure patched mempalace is found (root cause A from plan)
+export PATH="$HOME/code/mempalace/.venv/bin:$PATH"
+export MEMPAL_PYTHON="$HOME/code/mempalace/.venv/bin/python"
+# === end env block ===
+
 # MEMPALACE SAVE HOOK — Auto-save every N exchanges
 #
 # Claude Code "Stop" hook. After every assistant response:

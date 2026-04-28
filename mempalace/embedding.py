@@ -153,3 +153,50 @@ def describe_device(device: Optional[str] = None) -> str:
         device = MempalaceConfig().embedding_device
     _, effective = _resolve_providers(device)
     return effective
+
+
+# ---- Gemini embedding override ----
+# Replaces the default ONNX MiniLM (384-dim, English) with Google Gemini Embedding.
+# Same `get_embedding_function` symbol → all callers (chroma backend, mcp_server,
+# miner, searcher) pick up the override transparently via Python late binding.
+#
+# Env knobs (all optional except GEMINI_API_KEY):
+#   GEMINI_API_KEY         — required. Get one at https://aistudio.google.com/apikey
+#   MEMPALACE_GEMINI_MODEL — default "gemini-embedding-2" (preview, multimodal).
+#                            Switch to "gemini-embedding-001" if v2 misbehaves.
+#   MEMPALACE_GEMINI_DIM   — default "3072" (model native). Range 128–3072 (MRL).
+
+import os as _os
+
+_GEMINI_EF_CACHE = None
+
+
+def get_embedding_function(device=None):  # type: ignore[no-redef]
+    """Override: return a Gemini EF cached per process. ``device`` ignored (cloud)."""
+    global _GEMINI_EF_CACHE
+    if _GEMINI_EF_CACHE is not None:
+        return _GEMINI_EF_CACHE
+
+    if not _os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError(
+            "GEMINI_API_KEY not set. Get a key at "
+            "https://aistudio.google.com/apikey then write it into "
+            "~/.mempalace/.env (KEY=VALUE format) — hook scripts source that file."
+        )
+
+    from chromadb.utils.embedding_functions import GoogleGeminiEmbeddingFunction
+
+    dim_env = _os.environ.get("MEMPALACE_GEMINI_DIM", "3072").strip()
+    dimension = int(dim_env) if dim_env and dim_env != "0" else None
+
+    _GEMINI_EF_CACHE = GoogleGeminiEmbeddingFunction(
+        model_name=_os.environ.get("MEMPALACE_GEMINI_MODEL", "gemini-embedding-2"),
+        task_type=None,        # symmetric write/query — single EF instance per collection
+        dimension=dimension,
+    )
+    logger.info(
+        "Gemini embedding function initialized (model=%s dim=%s)",
+        _GEMINI_EF_CACHE.model_name,
+        _GEMINI_EF_CACHE.dimension,
+    )
+    return _GEMINI_EF_CACHE
