@@ -162,13 +162,91 @@ def describe_device(device: Optional[str] = None) -> str:
 #
 # Env knobs (all optional except GEMINI_API_KEY):
 #   GEMINI_API_KEY         — required. Get one at https://aistudio.google.com/apikey
-#   MEMPALACE_GEMINI_MODEL — default "gemini-embedding-2" (preview, multimodal).
-#                            Switch to "gemini-embedding-001" if v2 misbehaves.
+#   MEMPALACE_GEMINI_MODEL — default "gemini-embedding-2" (GA, multimodal).
+#                            Use "gemini-embedding-001" for native batch (faster mining).
 #   MEMPALACE_GEMINI_DIM   — default "3072" (model native). Range 128–3072 (MRL).
+#
+# v2 vs 001 batch semantics (per Gemini API docs, both GA):
+#   - 001: list of N strings -> N independent embeddings (chromadb EF works as-is)
+#   - v2:  list of N strings -> 1 aggregated embedding (intended for "summarize the set")
+# We want per-doc embeddings, so for v2 we wrap with sequential single-input calls.
 
 import os as _os
+import numpy as _np
 
 _GEMINI_EF_CACHE = None
+
+
+class _GeminiV2SequentialEF:
+    """ChromaDB-compatible EF that calls Gemini once per document.
+
+    Required because gemini-embedding-2 returns ONE aggregated embedding for a
+    list input (per Google docs), which doesn't fit per-drawer indexing.
+    Subclass-style composition: delegate config/persistence to the underlying
+    GoogleGeminiEmbeddingFunction; only override __call__.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        # Mirror commonly accessed attrs so external code reading ef.model_name etc works.
+        self.model_name = inner.model_name
+        self.task_type = inner.task_type
+        self.dimension = inner.dimension
+        self.api_key_env_var = inner.api_key_env_var
+        self.client = inner.client
+
+    def __call__(self, input):
+        if not input:
+            raise ValueError("Input documents cannot be empty")
+        if not isinstance(input, (list, tuple)):
+            raise ValueError("Input must be a list or tuple of documents")
+        if not all(isinstance(doc, str) for doc in input):
+            raise ValueError("All input documents must be strings")
+
+        from google.genai.types import EmbedContentConfig
+
+        config = EmbedContentConfig(
+            task_type=self.task_type,
+            output_dimensionality=self.dimension,
+        )
+
+        out = []
+        for text in input:
+            try:
+                response = self.client.models.embed_content(
+                    model=self.model_name,
+                    contents=text,  # single string -> single embedding (per docs)
+                    config=config,
+                )
+            except Exception as e:
+                raise ValueError(f"Gemini embed_content failed: {e}") from e
+            if not getattr(response, "embeddings", None):
+                raise ValueError("No embeddings returned from Gemini API")
+            out.append(_np.array(response.embeddings[0].values, dtype=_np.float32))
+        return out
+
+    # ChromaDB collection metadata uses these — keep parent identity so persisted
+    # collections round-trip without registry tricks.
+    @staticmethod
+    def name():
+        return "google_gemini"
+
+    def default_space(self):
+        return self._inner.default_space()
+
+    def supported_spaces(self):
+        return self._inner.supported_spaces()
+
+    def get_config(self):
+        return self._inner.get_config()
+
+    def validate_config_update(self, old_config, new_config):
+        return self._inner.validate_config_update(old_config, new_config)
+
+    @staticmethod
+    def validate_config(config):
+        from chromadb.utils.embedding_functions import GoogleGeminiEmbeddingFunction
+        return GoogleGeminiEmbeddingFunction.validate_config(config)
 
 
 def get_embedding_function(device=None):  # type: ignore[no-redef]
@@ -188,15 +266,24 @@ def get_embedding_function(device=None):  # type: ignore[no-redef]
 
     dim_env = _os.environ.get("MEMPALACE_GEMINI_DIM", "3072").strip()
     dimension = int(dim_env) if dim_env and dim_env != "0" else None
+    model_name = _os.environ.get("MEMPALACE_GEMINI_MODEL", "gemini-embedding-2")
 
-    _GEMINI_EF_CACHE = GoogleGeminiEmbeddingFunction(
-        model_name=_os.environ.get("MEMPALACE_GEMINI_MODEL", "gemini-embedding-2"),
+    inner = GoogleGeminiEmbeddingFunction(
+        model_name=model_name,
         task_type=None,        # symmetric write/query — single EF instance per collection
         dimension=dimension,
     )
+
+    # v2 needs sequential wrapper; 001 has correct list semantics natively.
+    if model_name.startswith("gemini-embedding-2"):
+        _GEMINI_EF_CACHE = _GeminiV2SequentialEF(inner)
+        mode = "sequential (v2 per-doc)"
+    else:
+        _GEMINI_EF_CACHE = inner
+        mode = "native batch"
+
     logger.info(
-        "Gemini embedding function initialized (model=%s dim=%s)",
-        _GEMINI_EF_CACHE.model_name,
-        _GEMINI_EF_CACHE.dimension,
+        "Gemini embedding function initialized (model=%s dim=%s mode=%s)",
+        model_name, dimension, mode,
     )
     return _GEMINI_EF_CACHE
