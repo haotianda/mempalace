@@ -225,6 +225,14 @@ class _GeminiV2SequentialEF:
             out.append(_np.array(response.embeddings[0].values, dtype=_np.float32))
         return out
 
+    def embed_query(self, input):
+        # ChromaDB EmbeddingFunction protocol provides this with default
+        # `return self.__call__(input)` — we don't subclass the Protocol, so add explicitly.
+        # Some callers (mempalace searcher) pass a single string, others pass a list.
+        if isinstance(input, str):
+            return self.__call__([input])
+        return self.__call__(input)
+
     # ChromaDB collection metadata uses these — keep parent identity so persisted
     # collections round-trip without registry tricks.
     @staticmethod
